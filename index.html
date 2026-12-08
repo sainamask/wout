@@ -32,6 +32,21 @@ input,textarea{font:inherit;color:inherit}
 .brand span{color:var(--pink)}
 .streak{display:flex;align-items:center;gap:6px;background:var(--sun);border:2px solid var(--ink);border-radius:999px;padding:6px 12px;font-weight:700;box-shadow:var(--shadow);font-size:15px}
 
+.hright{display:flex;align-items:center;gap:8px}
+.syncpill{border:2px solid var(--ink);border-radius:999px;padding:6px 10px;font-weight:700;font-size:13px;background:#fff;box-shadow:var(--shadow);display:flex;align-items:center;gap:5px}
+.syncpill.ok{background:var(--lime-soft)}
+.syncpill.busy{background:var(--sky-soft)}
+.syncpill.err{background:var(--pink-soft)}
+.syncpill.busy .spin{display:inline-block;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.sync-steps{font-size:14px;padding-left:20px;margin:6px 0 12px}
+.sync-steps li{margin:6px 0}
+.sync-steps code{background:var(--bg);border-radius:6px;padding:1px 5px;font-size:13px}
+.tokrow{display:flex;gap:8px}
+.tokrow input{flex:1;min-width:0;border:2px solid var(--ink);border-radius:12px;padding:10px;background:#fff;font-weight:500}
+.sync-status{font-size:14px;margin-bottom:12px}
+.sync-err{color:#b8124a;font-size:13px;font-weight:700;margin-top:8px}
+
 /* date nav */
 .datenav{display:flex;align-items:center;justify-content:space-between;background:var(--card);border:2px solid var(--ink);border-radius:var(--radius);padding:8px;box-shadow:var(--shadow);margin-bottom:14px}
 .datenav button{width:44px;height:44px;border-radius:14px;font-size:22px;font-weight:700}
@@ -176,7 +191,10 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin:24px 0 8px}
 <div class="wrap">
   <header class="top">
     <div class="brand">wout<span>.</span></div>
-    <div class="streak" id="streak" title="Workout streak">🔥 <span>0</span></div>
+    <div class="hright">
+      <button class="syncpill hidden" id="syncPill" data-tab="plan" title="Sync status"></button>
+      <div class="streak" id="streak" title="Workout streak">🔥 <span>0</span></div>
+    </div>
   </header>
 
   <!-- TODAY -->
@@ -253,9 +271,32 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin:24px 0 8px}
         <li>Love handles and the backs of your arms show up as overall fat comes down. The steps and the diet do that part.</li>
       </ul>
     </div>
+    <div class="card" id="syncCard">
+      <div class="sec" style="margin-top:0"><h3>Sync phone + laptop</h3><small>via a private GitHub gist</small></div>
+      <div id="syncOff">
+        <ol class="sync-steps">
+          <li>Open <b>github.com/settings/tokens/new</b> (Tokens <i>classic</i>).</li>
+          <li>Note: <code>wout sync</code>, expiration: 1 year, and tick <b>only</b> <code>gist</code>.</li>
+          <li>Generate, copy the token, paste it below. Do the same paste on your other device. It finds the same data automatically.</li>
+        </ol>
+        <div class="tokrow">
+          <input type="password" id="tokIn" placeholder="ghp_…" autocomplete="off" spellcheck="false" aria-label="GitHub token">
+          <button class="btn" id="tokGo">Connect</button>
+        </div>
+        <div class="sync-err hidden" id="syncErr"></div>
+      </div>
+      <div id="syncOn" class="hidden">
+        <div class="sync-status" id="syncStatus"></div>
+        <div class="row-btns">
+          <button class="btn" id="syncNowBtn">⟳ Sync now</button>
+          <button class="btn ghost" id="syncOffBtn">Disconnect this device</button>
+        </div>
+        <div class="sync-err hidden" id="syncErr2"></div>
+      </div>
+    </div>
     <div class="card">
-      <div class="sec" style="margin-top:0"><h3>Your data</h3><small>saved in this browser only</small></div>
-      <p style="font-size:14px;margin-bottom:12px">Ticks live on this device. Back them up now and then, especially before clearing browser data.</p>
+      <div class="sec" style="margin-top:0"><h3>Your data</h3><small>saved in this browser</small></div>
+      <p style="font-size:14px;margin-bottom:12px">Ticks are saved on this device, and in your gist too if sync is on. A file backup now and then never hurts.</p>
       <div class="row-btns">
         <button class="btn" id="exportBtn">⬇ Back up</button>
         <button class="btn ghost" id="importBtn">⬆ Restore</button>
@@ -424,15 +465,19 @@ const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov
 
 /* ---------------- STORAGE ---------------- */
 const KEY = "wout.v1";
-let S = {days:{}, checkins:[]};
+let S = {days:{}, checkins:[], tomb:{}, resetAt:0};
 let storageOK = true;
 function load(){
   try{
     const raw = localStorage.getItem(KEY);
-    if(raw){ const p = JSON.parse(raw); S = {days:p.days||{}, checkins:p.checkins||[]}; }
+    if(raw){ const p = JSON.parse(raw); S = norm(p); }
   }catch(e){ storageOK = false; }
 }
+function norm(p){ return {days:p.days||{}, checkins:p.checkins||[], tomb:p.tomb||{}, resetAt:p.resetAt||0}; }
 function save(){
+  saveLocal(); schedulePush();
+}
+function saveLocal(){
   try{ localStorage.setItem(KEY, JSON.stringify(S)); }
   catch(e){ if(storageOK){ storageOK=false; toast("Can't save in this browser. Ticks will vanish on reload."); } }
 }
@@ -449,6 +494,7 @@ function dayData(k, create){
   if(!S.days[k]){ if(!create) return null; S.days[k] = {sets:{}, val:{}, habits:{}, note:""}; }
   const d = S.days[k]; d.sets ||= {}; d.val ||= {}; d.habits ||= {}; return d;
 }
+function touch(d, field){ const t = Date.now(); d.u = t; (d.ts ||= {})[field] = t; }
 const planFor = k => PLAN[fromKey(k).getDay()];
 
 /* ---------------- SCORING ---------------- */
@@ -693,7 +739,7 @@ document.addEventListener("click", ev => {
     const ex = planFor(cur).ex.find(e=>e.id===id);
     const arr = d.sets[id] ||= [];
     const wasDone = workoutFrac(cur) >= 1;
-    arr[i] = !arr[i];
+    arr[i] = !arr[i]; touch(d,"sets."+id);
     save(); renderToday();
     if(arr[i]){
       const n = arr.slice(0,ex.sets).filter(Boolean).length;
@@ -706,17 +752,17 @@ document.addEventListener("click", ev => {
   const tb = ev.target.closest("[data-timer]");
   if(tb){ startTimer(+tb.dataset.timer, tb.dataset.name); return; }
   const hb = ev.target.closest("[data-habit]");
-  if(hb){ const d = dayData(cur, true); d.habits[hb.dataset.habit] = !d.habits[hb.dataset.habit]; save(); renderToday(); return; }
+  if(hb){ const d = dayData(cur, true); d.habits[hb.dataset.habit] = !d.habits[hb.dataset.habit]; touch(d,"habits."+hb.dataset.habit); save(); renderToday(); return; }
   const del = ev.target.closest("[data-delci]");
-  if(del){ S.checkins = S.checkins.filter(c=>c.date!==del.dataset.delci); save(); renderProgress(); return; }
+  if(del){ S.tomb[del.dataset.delci] = Date.now(); S.checkins = S.checkins.filter(c=>c.date!==del.dataset.delci); save(); renderProgress(); return; }
   const tab = ev.target.closest("[data-tab]");
   if(tab){ showTab(tab.dataset.tab); }
 });
 
 document.addEventListener("input", ev => {
   const v = ev.target.dataset && ev.target.dataset.val;
-  if(v){ const d = dayData(cur, true); d.val[v] = ev.target.value; save(); }
-  if(ev.target.id === "note"){ const d = dayData(cur, true); d.note = ev.target.value; save(); }
+  if(v){ const d = dayData(cur, true); d.val[v] = ev.target.value; touch(d,"val."+v); save(); }
+  if(ev.target.id === "note"){ const d = dayData(cur, true); d.note = ev.target.value; touch(d,"note"); save(); }
 });
 
 $("#prev").onclick = ()=>{ cur = keyOf(addDays(fromKey(cur),-1)); renderToday(); };
@@ -726,7 +772,7 @@ $("#ciSave").onclick = ()=>{
   const date = $("#ciDate").value || todayKey(), weight = $("#ciWeight").value.trim(), waist = $("#ciWaist").value.trim();
   if(!weight && !waist){ toast("Add your weight or waist first"); return; }
   S.checkins = S.checkins.filter(c=>c.date!==date);
-  S.checkins.push({date, weight, waist}); save();
+  S.checkins.push({date, weight, waist, u:Date.now()}); save();
   $("#ciWeight").value = ""; $("#ciWaist").value = "";
   toast("Check-in saved 📏"); renderProgress();
 };
@@ -743,12 +789,15 @@ $("#importFile").onchange = async ev => {
     const p = JSON.parse(await f.text());
     if(!p.days) throw 0;
     if(!confirm("Replace everything on this device with this backup?")) return;
-    S = {days:p.days, checkins:p.checkins||[]}; save(); renderAll(); toast("Backup restored ✅");
+    const now = Date.now();
+    S = {days:p.days, checkins:p.checkins||[], tomb:{}, resetAt:now-1};
+    Object.values(S.days).forEach(d=>d.u=now); S.checkins.forEach(c=>c.u=now);
+    save(); renderAll(); toast("Backup restored ✅");
   }catch(e){ toast("That file isn't a wout backup"); }
   ev.target.value = "";
 };
 $("#resetBtn").onclick = ()=>{
-  if(confirm("Delete ALL your ticks, weights and check-ins on this device? This can't be undone.")){ S = {days:{},checkins:[]}; save(); renderAll(); toast("Fresh start"); }
+  if(confirm("Delete ALL your ticks, weights and check-ins? If sync is on, this wipes your other devices too. This can't be undone.")){ S = {days:{},checkins:[],tomb:{},resetAt:Date.now()}; save(); renderAll(); toast("Fresh start"); }
 };
 
 function showTab(name){
@@ -764,10 +813,177 @@ function renderAll(){ renderToday(); renderProgress(); renderPlan(); }
 // roll over to the new day if the tab stays open past midnight
 let lastToday = todayKey();
 document.addEventListener("visibilitychange", ()=>{
+  if(document.visibilityState==="visible") syncNow();
   if(document.visibilityState==="visible" && todayKey()!==lastToday){ if(cur===lastToday) cur = todayKey(); lastToday = todayKey(); renderAll(); }
 });
 
-load(); renderAll();
+
+/* ---------------- GIST SYNC ---------------- */
+const SYNC_KEY = "wout.sync", FILE = "wout-data.json", API = "https://api.github.com";
+let SY = {};
+try{ SY = JSON.parse(localStorage.getItem(SYNC_KEY)||"{}"); }catch(e){ SY = {}; }
+const saveSY = () => { try{ localStorage.setItem(SYNC_KEY, JSON.stringify(SY)); }catch(e){} };
+let pushT = null, syncing = false, again = false, syncState = "off", syncMsg = "";
+
+function gh(path, opt={}){
+  return fetch(API+path, {...opt, headers:{"Authorization":"Bearer "+SY.token, "Accept":"application/vnd.github+json", "Content-Type":"application/json", ...(opt.headers||{})}})
+    .then(async r => {
+      if(r.status===401) throw new Error("Token rejected. It may have expired or been revoked.");
+      if(r.status===403 || r.status===404) throw new Error("GitHub said no (" + r.status + "). Check the token has the gist scope.");
+      if(!r.ok) throw new Error("GitHub error " + r.status);
+      return r.json();
+    });
+}
+
+function merge(a, b){
+  a = norm(a); b = norm(b);
+  const resetAt = Math.max(a.resetAt, b.resetAt);
+  const tomb = {...a.tomb};
+  Object.entries(b.tomb).forEach(([k,t]) => { tomb[k] = Math.max(tomb[k]||0, t); });
+  const days = {};
+  new Set([...Object.keys(a.days), ...Object.keys(b.days)]).forEach(k => {
+    const x = a.days[k], y = b.days[k];
+    const pick = !x ? y : !y ? x : mergeDay(x, y);
+    if(pick && (pick.u||0) >= resetAt) days[k] = pick;
+  });
+  const ci = {};
+  [...a.checkins, ...b.checkins].forEach(c => { if(!ci[c.date] || (c.u||0) > (ci[c.date].u||0)) ci[c.date] = c; });
+  const checkins = Object.values(ci).filter(c => (c.u||0) >= resetAt && !((tomb[c.date]||0) >= (c.u||0)));
+  return {days, checkins, tomb, resetAt};
+}
+
+// field-level merge so a tick on the phone and a habit on the laptop on the same day both survive
+function mergeDay(x, y){
+  const out = {sets:{}, val:{}, habits:{}, note:"", ts:{}, u:Math.max(x.u||0, y.u||0)};
+  const tsOf = (d, f) => (d.ts && d.ts[f] != null) ? d.ts[f] : (d.u||0);
+  const fields = new Set();
+  ["sets","val","habits"].forEach(kind => [x,y].forEach(d => Object.keys(d[kind]||{}).forEach(id => fields.add(kind+"."+id))));
+  if(x.note || y.note) fields.add("note");
+  fields.forEach(f => {
+    const [kind, id] = f.includes(".") ? [f.slice(0,f.indexOf(".")), f.slice(f.indexOf(".")+1)] : [f, null];
+    const has = d => id ? (d[kind] && Object.prototype.hasOwnProperty.call(d[kind], id)) : !!d.note;
+    const hx = has(x), hy = has(y);
+    const src = hx && hy ? (tsOf(y,f) > tsOf(x,f) ? y : x) : hx ? x : y;
+    if(id) out[kind][id] = src[kind][id]; else out.note = src.note;
+    out.ts[f] = tsOf(src, f);
+  });
+  return out;
+}
+
+async function pullRemote(){
+  const g = await gh("/gists/"+SY.gistId);
+  const f = g.files && g.files[FILE];
+  if(!f) return norm({});
+  let txt = f.content;
+  if(f.truncated){ txt = await fetch(f.raw_url).then(r=>r.text()); }
+  try{ return norm(JSON.parse(txt||"{}")); }catch(e){ return norm({}); }
+}
+
+function schedulePush(){
+  if(!SY.token || !SY.gistId) return;
+  clearTimeout(pushT);
+  pushT = setTimeout(syncNow, 1500);
+  setSync("busy","Saving…");
+}
+
+async function syncNow(){
+  if(!SY.token || !SY.gistId) return;
+  if(syncing){ again = true; return; }
+  syncing = true; setSync("busy","Syncing…");
+  try{
+    const remote = await pullRemote();
+    const before = JSON.stringify(S);
+    S = merge(S, remote);
+    saveLocal();
+    const out = JSON.stringify(S);
+    if(out !== JSON.stringify(merge(remote, {}))){
+      await gh("/gists/"+SY.gistId, {method:"PATCH", body:JSON.stringify({files:{[FILE]:{content:out}}})});
+    }
+    SY.last = Date.now(); saveSY();
+    setSync("ok","Synced");
+    if(out !== before) softRender();
+  }catch(e){
+    setSync("err", e.message || "Couldn't reach GitHub. Will retry.");
+  }finally{
+    syncing = false;
+    if(again){ again = false; syncNow(); }
+  }
+}
+
+function softRender(){
+  const a = document.activeElement;
+  const typing = a && (a.tagName==="INPUT" || a.tagName==="TEXTAREA");
+  if(!$("#tab-today").classList.contains("hidden") && !typing) renderToday();
+  else renderStreak();
+  if(!$("#tab-progress").classList.contains("hidden") && !typing) renderProgress();
+}
+
+function setSync(state, msg){
+  syncState = state; syncMsg = msg;
+  const p = $("#syncPill");
+  p.classList.toggle("hidden", !SY.token);
+  p.className = "syncpill " + (SY.token ? state : "hidden");
+  p.innerHTML = state==="busy" ? '<span class="spin">⟳</span>' : state==="ok" ? "☁️ ✓" : state==="err" ? "☁️ ⚠️" : "";
+  p.title = msg;
+  renderSyncCard();
+}
+
+function renderSyncCard(){
+  const on = !!(SY.token && SY.gistId);
+  $("#syncOff").classList.toggle("hidden", on);
+  $("#syncOn").classList.toggle("hidden", !on);
+  if(on){
+    const t = SY.last ? new Date(SY.last) : null;
+    const when = t ? `${pad(t.getHours())}:${pad(t.getMinutes())}` : "never";
+    $("#syncStatus").innerHTML = `✅ Connected as <b>@${esc(SY.login||"you")}</b> · last synced ${when}`;
+    const e2 = $("#syncErr2");
+    e2.classList.toggle("hidden", syncState!=="err"); e2.textContent = syncState==="err" ? syncMsg : "";
+  }
+}
+
+async function connect(){
+  const tok = $("#tokIn").value.trim();
+  const err = $("#syncErr"); err.classList.add("hidden");
+  if(!tok){ err.textContent = "Paste your token first."; err.classList.remove("hidden"); return; }
+  const btn = $("#tokGo"); btn.disabled = true; btn.textContent = "Connecting…";
+  const prev = SY; SY = {token:tok};
+  try{
+    const me = await gh("/user");
+    SY.login = me.login;
+    let found = null;
+    for(let page=1; page<=5 && !found; page++){
+      const list = await gh(`/gists?per_page=100&page=${page}`);
+      found = list.find(g => g.files && g.files[FILE]);
+      if(list.length < 100) break;
+    }
+    if(found){ SY.gistId = found.id; }
+    else{
+      const g = await gh("/gists", {method:"POST", body:JSON.stringify({description:"wout workout tracker data (private)", public:false, files:{[FILE]:{content:JSON.stringify(S)}}})});
+      SY.gistId = g.id;
+    }
+    saveSY(); $("#tokIn").value = "";
+    toast(found ? "Connected. Pulling your data ☁️" : "Connected. New private gist made ☁️");
+    await syncNow();
+    renderAll();
+  }catch(e){
+    SY = prev; saveSY();
+    err.textContent = e.message || "Couldn't connect."; err.classList.remove("hidden");
+  }finally{
+    btn.disabled = false; btn.textContent = "Connect";
+    setSync(SY.token ? syncState : "off", syncMsg);
+  }
+}
+
+$("#tokGo").onclick = connect;
+$("#tokIn").addEventListener("keydown", e => { if(e.key==="Enter") connect(); });
+$("#syncNowBtn").onclick = syncNow;
+$("#syncOffBtn").onclick = () => {
+  if(!confirm("Disconnect this device? Your data stays here and in the gist; this device just stops syncing.")) return;
+  SY = {}; saveSY(); setSync("off",""); toast("Sync off on this device");
+};
+window.addEventListener("online", syncNow);
+
+load(); renderAll(); setSync(SY.token ? "ok" : "off", ""); syncNow();
 </script>
 </body>
 </html>
